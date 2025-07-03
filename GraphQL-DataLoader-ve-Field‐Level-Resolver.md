@@ -4,6 +4,85 @@
 
 Bu dokümantasyon, GraphQL'de **N+1 problem**ini çözmek ve **performans optimizasyonu** sağlamak için kullanılan **DataLoader** ve **Field-Level Resolver** kavramlarını açıklar.
 
+```mermaid
+sequenceDiagram
+    participant Client
+    participant GraphQL as GraphQL Engine
+    participant Query as Query Resolver
+    participant ProductService as Product Service
+    participant ProductType as Product Type
+    participant FieldResolver as Field Resolver
+    participant DataLoader as DataLoader
+    participant FavoriteService as Favorite Service
+    participant Cache as DataLoader Cache
+    
+    Note over Client,Cache: Scenario 1: isFavorite field YOK
+    
+    Client->>GraphQL: query { products { id, name } }
+    GraphQL->>Query: GetProducts(userId, searchTerm)
+    Query->>ProductService: SearchProductsAsync(searchTerm)
+    ProductService-->>Query: List<Product>
+    Query-->>GraphQL: List<Product>
+    GraphQL-->>Client: Response
+    
+    Note over Client,Cache: ✅ Favorite Service ÇAĞRILMAZ
+    
+    Note over Client,Cache: Scenario 2: isFavorite field VAR
+    
+    Client->>GraphQL: query { products { id, name, isFavorite } }
+    GraphQL->>Query: GetProducts(userId, searchTerm)
+    Query->>ProductService: SearchProductsAsync(searchTerm)
+    ProductService-->>Query: List<Product>
+    Query-->>GraphQL: List<Product>
+    
+    Note over GraphQL,FieldResolver: Field Resolution Phase
+    
+    GraphQL->>ProductType: Resolve isFavorite field
+    ProductType->>FieldResolver: GetIsFavoriteAsync()
+    FieldResolver->>FieldResolver: Get userId from context
+    FieldResolver->>DataLoader: LoadAsync(userId)
+    
+    DataLoader->>Cache: Check cache for userId
+    Cache-->>DataLoader: Cache MISS
+    
+    Note over DataLoader,FavoriteService: Batch Processing
+    
+    DataLoader->>DataLoader: Collect batch requests
+    DataLoader->>FavoriteService: GetFavoriteProductIdsAsync(userId)
+    FavoriteService-->>DataLoader: List<string> favoriteIds
+    DataLoader->>Cache: Store in cache
+    DataLoader-->>FieldResolver: List<string> favoriteIds
+    
+    FieldResolver->>FieldResolver: Check if product.Id in favoriteIds
+    FieldResolver-->>ProductType: boolean isFavorite
+    ProductType-->>GraphQL: boolean isFavorite
+    GraphQL-->>Client: Response with isFavorite
+    
+    Note over Client,Cache: Scenario 3: Second request (Cache HIT)
+    
+    Client->>GraphQL: query { products { id, name, isFavorite } }
+    GraphQL->>Query: GetProducts(userId, searchTerm)
+    Query->>ProductService: SearchProductsAsync(searchTerm)
+    ProductService-->>Query: List<Product>
+    Query-->>GraphQL: List<Product>
+    
+    GraphQL->>ProductType: Resolve isFavorite field
+    ProductType->>FieldResolver: GetIsFavoriteAsync()
+    FieldResolver->>DataLoader: LoadAsync(userId)
+    DataLoader->>Cache: Check cache for userId
+    Cache-->>DataLoader: Cache HIT! 🎯
+    DataLoader-->>FieldResolver: List<string> favoriteIds (from cache)
+    FieldResolver-->>ProductType: boolean isFavorite
+    ProductType-->>GraphQL: boolean isFavorite
+    GraphQL-->>Client: Response with isFavorite
+    
+    Note over Client,Cache: ✅ Favorite Service ÇAĞRILMAZ (Cache'den geldi)
+    
+    rect rgb(255, 245, 238)
+        Note over Client,Cache: Performance Benefits:<br/>- Conditional service calls<br/>- Batch processing<br/>- Caching mechanism<br/>- N+1 problem eliminated
+    end
+```
+
 ## 2. Problem Tanımı
 
 ### 2.1 N+1 Problemi Nedir?
@@ -362,3 +441,46 @@ Bu implementasyon ile:
 2. DataLoader batch processing ile optimize eder
 3. Context management ile data sharing sağlanır
 4. Proper DI registration gereklidir
+
+```mermaid
+graph TD
+    A[GraphQL Query] --> B{isFavorite field var mı?}
+    
+    B -->|Hayır| C[GetProducts Resolver]
+    B -->|Evet| D[GetProducts Resolver + Field Resolver]
+    
+    C --> E[Product Service]
+    E --> F[Products List]
+    F --> G[Response - Favorite Service ÇAĞRILMAZ]
+    
+    D --> H[Product Service]
+    H --> I[Products List]
+    I --> J[ProductType Field Resolver]
+    J --> K[Context'den userId al]
+    K --> L[DataLoader.LoadAsync]
+    L --> M{Cache'de var mı?}
+    
+    M -->|Evet| N[Cache'den dön]
+    M -->|Hayır| O[BatchDataLoader]
+    
+    O --> P[LoadBatchAsync]
+    P --> Q[Favorite Service]
+    Q --> R[Batch Results]
+    R --> S[Cache'e kaydet]
+    S --> T[Response]
+    N --> T
+    
+    style A fill:#e1f5fe
+    style G fill:#c8e6c9
+    style T fill:#c8e6c9
+    style Q fill:#ffcdd2
+    style E fill:#fff3e0
+    
+    classDef service fill:#ff9800,stroke:#333,stroke-width:2px
+    classDef cache fill:#4caf50,stroke:#333,stroke-width:2px
+    classDef resolver fill:#2196f3,stroke:#333,stroke-width:2px
+    
+    class E,Q service
+    class M,N,S cache
+    class C,D,J,O resolver
+```
